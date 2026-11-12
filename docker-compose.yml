@@ -1,31 +1,49 @@
 services:
   nginx-proxy-manager:
-    image: 'jc21/nginx-proxy-manager:2' # can use 2.11.1
+    image: jc21/nginx-proxy-manager:2.17.0
+    container_name: ${COMPOSE_PROJECT_NAME:-nginx-proxy-manager}
     restart: unless-stopped
-    container_name: nginx-proxy-manager
+    # Patch real_ip_header on stock nginx.conf, then s6 /init
+    # Use bash explicitly — bind-mounted scripts often lack +x
+    entrypoint: ["/bin/bash", "/scripts/entrypoint.sh"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    env_file:
+      - .env
     environment:
-      TZ: '${DC_TZ}'
-      PUID: '${UID:-1000}'
-      PGID: '${GID:-1000}'
-#      DISABLE_IPV6: 'true'
+      TZ: ${DC_TZ:-UTC}
+      PUID: ${UID:-1000}
+      PGID: ${GID:-1000}
+      # DISABLE_IPV6: "true"
     ports:
-      - '80:80'
-      - '8181:81'
-      - '443:443'
+      - "${DC_NPM_HTTP_PORT:-80}:80"
+      - "${DC_NPM_HTTPS_PORT:-443}:443"
+      - "${DC_NPM_ADMIN_PORT:-8181}:81"
     volumes:
       - ./data:/data
+      # Our files under configs/ — separate from mutable NPM data
+      - ./configs/custom:/data/nginx/custom
+      - ./configs/geoip2:/data/nginx/geoip2
       - ./letsencrypt:/etc/letsencrypt
-      - ./configs/nginx.conf:/etc/nginx/nginx.conf
+      - ./configs/scripts/entrypoint.sh:/scripts/entrypoint.sh:ro
+      # ONLY full-file override still required (GeoIP headers + custom XFF).
+      # not :ro — NPM prepare chown's conf.d paths
       - ./configs/proxy.conf:/etc/nginx/conf.d/include/proxy.conf
-      - ./configs/geoip2_load_modules.conf:/etc/nginx/modules/geoip2.conf
-      
     healthcheck:
       test: ["CMD", "/bin/check-health"]
       interval: 10s
       timeout: 3s
-    networks:
-      - nginx-proxy-manager
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # Optional: join a shared external network (uncomment both blocks)
+    # networks:
+    #   - nginx-proxy-manager
 
-networks:
-  nginx-proxy-manager:
-    external: true
+# networks:
+#   nginx-proxy-manager:
+#     external: true

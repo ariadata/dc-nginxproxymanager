@@ -1,2 +1,10 @@
-/.idea
-/.vscode
+.idea/
+.vscode/
+.agents/
+.gemini/
+data/
+letsencrypt/
+._migrated-data-nginx-*/
+configs/geoip2/*.mmdb
+!configs/geoip2/.gitkeep
+dev/
