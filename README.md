@@ -14,6 +14,7 @@ Custom rules (kept on purpose):
 - `real_ip_header X-Forwarded-For` (patched at start — required behind Cloudflare)
 - XFF chain via `$realip_remote_addr` map (`client, <edge>`)
 - GeoIP2 request headers to upstream
+- `$trust_parent_proxy` geo on `$realip_remote_addr` — lock a host to Cloudflare edge without breaking real client IP
 - Stock `$forward_host` / `$x_forwarded_*` from current image (not a frozen full `nginx.conf` mount)
 
 ---
@@ -71,9 +72,39 @@ Done!
     │   ├── events.conf
     │   ├── http_top.conf         # geoip2{} + includes
     │   ├── xff-map.conf
-    │   └── cloudflare-extra.conf # optional; NPM also fetches CF ranges
+    │   ├── cloudflare-extra.conf # optional; NPM also fetches CF ranges
+    │   ├── parent_proxy_trust_access.conf            # $trust_parent_proxy geo
+    │   └── parent_proxy_trust_access_additional.conf # optional extra CIDRs
     └── geoip2/                   # → /data/nginx/geoip2 (*.mmdb)
 ```
+
+### Cloudflare-only host (do not use Access List of CF ranges)
+
+After correct `real_ip`, `$remote_addr` is the **client**. NPM Access Lists (`allow`/`deny`) use `$remote_addr`, so an Access List of Cloudflare CIDRs **breaks** (403 for everyone). Check the TCP peer instead via `$trust_parent_proxy` (from `$realip_remote_addr`).
+
+1. Remove any Access List that only allows Cloudflare IP ranges from that Proxy Host.
+2. In **Proxy Host → Advanced**, add:
+
+```nginx
+# Cloudflare edge only
+if ($trust_parent_proxy != 'cloudflare') {
+	return 403;
+}
+```
+
+Or allow Cloudflare **or** private/docker peers:
+
+```nginx
+if ($trust_parent_proxy = 0) {
+	return 403;
+}
+```
+
+3. Reload / save the host in NPM (or `docker compose exec nginx-proxy-manager nginx -s reload`).
+
+Labels: `cloudflare`, `internal` (10/8, 172.16/12, 192.168/16). Extra CIDRs → `configs/custom/parent_proxy_trust_access_additional.conf`.
+
+This does **not** replace firewalling origin to Cloudflare IPs; it only rejects non-CF peers that reach NPM.
 
 ### Why this design
 
