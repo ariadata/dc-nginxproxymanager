@@ -15,6 +15,7 @@ Custom rules (kept on purpose):
 - XFF chain via `$realip_remote_addr` map (`client, <edge>`)
 - GeoIP2 request headers to upstream
 - `$trust_parent_proxy` geo on `$realip_remote_addr` — lock a host to Cloudflare edge without breaking real client IP
+- `worker_rlimit_nofile 65535` in `root_top.conf` + matching compose `ulimits.nofile`
 - Stock `$forward_host` / `$x_forwarded_*` from current image (not a frozen full `nginx.conf` mount)
 
 ---
@@ -33,6 +34,8 @@ docker compose pull
 bash init.sh
 docker compose up -d
 ```
+
+`SKIP_CERTBOT_OWNERSHIP=true` is set in compose. Without it, first start with non-root `PUID`/`PGID` can sit for a long time on `Changing ownership of certbot directories ... site-packages` (thousands of files inside the image). `/data` and `/etc/letsencrypt` are still chown’d when needed.
 
 By default Compose uses its own project network — **no** `docker network create` needed.
 
@@ -68,8 +71,8 @@ Done!
     ├── proxy.conf                # only full-file override (GeoIP + custom XFF)
     ├── scripts/entrypoint.sh     # patches real_ip_header on stock nginx.conf
     ├── custom/                   # → /data/nginx/custom
-    │   ├── root_top.conf         # load_module geoip2
-    │   ├── events.conf
+    │   ├── root_top.conf         # worker_rlimit_nofile + load_module geoip2
+    │   ├── events.conf           # worker_connections 20000
     │   ├── http_top.conf         # geoip2{} + includes
     │   ├── xff-map.conf
     │   ├── cloudflare-extra.conf # optional; NPM also fetches CF ranges
@@ -106,12 +109,26 @@ Labels: `cloudflare`, `internal` (10/8, 172.16/12, 192.168/16). Extra CIDRs → 
 
 This does **not** replace firewalling origin to Cloudflare IPs; it only rejects non-CF peers that reach NPM.
 
+### File descriptors (`worker_rlimit_nofile`)
+
+`worker_rlimit_nofile` is a **main-context** nginx directive. Put it only in `configs/custom/root_top.conf` (already set to `65535`). Pair it with compose:
+
+```yaml
+ulimits:
+  nofile:
+    soft: 65535
+    hard: 65535
+```
+
+`events.conf` keeps `worker_connections 20000`. Reverse proxy uses about 2 FDs per connection, so 65535 covers that with headroom. After changing ulimits, recreate the container (`docker compose up -d`); a nginx reload alone does not raise the Docker limit.
+
 ### Why this design
 
 | Piece | Approach |
 |-------|----------|
 | `nginx.conf` | **not mounted** — image stock + 1-line `real_ip_header` patch in entrypoint |
-| GeoIP modules | `configs/custom/root_top.conf` (official NPM hook) |
+| GeoIP modules / `worker_rlimit_nofile` | `configs/custom/root_top.conf` (official NPM main-context hook) |
+| Open-file ceiling | compose `ulimits.nofile` 65535 — must be ≥ `worker_rlimit_nofile` |
 | GeoIP DBs / hooks | separate mounts under `configs/` (not mixed into mutable `data/`) |
 | `proxy.conf` | mounted — only way to add GeoIP/`$custom_proxy_add_x_forwarded_for` inside `location /` |
 
